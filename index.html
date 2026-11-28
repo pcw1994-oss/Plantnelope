@@ -206,6 +206,7 @@ function PlantTracker() {
   const [showAdd, setShowAdd] = useState(false);
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [showMemoriam, setShowMemoriam] = useState(false);
   const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
@@ -283,6 +284,30 @@ function PlantTracker() {
     }
   }
 
+  async function markDeceased(id) {
+    if (!firebaseReady) return;
+    setSaving(true);
+    try {
+      await db.collection("plants").doc(id).update({ deceased: true, deceasedAt: Date.now() });
+    } catch (e) {
+      setLoadError("Couldn't save: " + e.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function restorePlant(id) {
+    if (!firebaseReady) return;
+    setSaving(true);
+    try {
+      await db.collection("plants").doc(id).update({ deceased: false, deceasedAt: null });
+    } catch (e) {
+      setLoadError("Couldn't save: " + e.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function removePlant(id) {
     if (!firebaseReady) return;
     setSaving(true);
@@ -313,13 +338,18 @@ function PlantTracker() {
 
   const sorted = useMemo(() => {
     if (!plants) return [];
-    return [...plants].sort((a, b) => {
+    return plants.filter((p) => !p.deceased).sort((a, b) => {
       const sa = statusFor(a).daysLeft, sb = statusFor(b).daysLeft;
       if (sa === null) return -1;
       if (sb === null) return 1;
       return sa - sb;
     });
   }, [plants, now]);
+
+  const archived = useMemo(() => {
+    if (!plants) return [];
+    return plants.filter((p) => p.deceased).sort((a, b) => (b.deceasedAt || 0) - (a.deceasedAt || 0));
+  }, [plants]);
 
   if (!me) return <NameGate onSet={setName} />;
 
@@ -355,6 +385,32 @@ function PlantTracker() {
         </div>
       )}
 
+      {plants && archived.length > 0 && (
+        <div style={{ marginTop: 28 }}>
+          <button style={styles.memoriamToggle} onClick={() => setShowMemoriam(!showMemoriam)}>
+            🪦 In memoriam ({archived.length}) {showMemoriam ? "▲" : "▼"}
+          </button>
+          {showMemoriam && (
+            <div style={{ ...styles.grid, marginTop: 12 }}>
+              {archived.map((p) => (
+                <div key={p.id} style={{ ...styles.card, filter: "grayscale(0.85)", opacity: 0.85 }} onClick={() => setExpanded(p.id)}>
+                  <div style={styles.cardPhotoWrap}>
+                    {p.photo ? <img src={p.photo} alt={p.name} style={styles.cardPhoto} /> : <div style={styles.cardPhotoPlaceholder}>🥀</div>}
+                  </div>
+                  <div style={styles.cardBody}>
+                    <div style={styles.cardName}>{p.name}</div>
+                    <div style={styles.cardLoc}>{p.type || "Unknown type"}</div>
+                    <div style={{ fontSize: 11, color: "#6B6355" }}>
+                      {p.deceasedAt ? new Date(p.deceasedAt).toLocaleDateString(undefined, { month: "short", year: "numeric" }) : ""}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {saving && <div style={styles.savingTag}>saving…</div>}
 
       {expanded && (
@@ -366,6 +422,8 @@ function PlantTracker() {
           onDeleteWatering={(index) => deleteWatering(expanded, index)}
           onEdit={(p) => { setEditing(p); setExpanded(null); }}
           onRemove={() => removePlant(expanded)}
+          onDeceased={() => { markDeceased(expanded); setExpanded(null); }}
+          onRestore={() => { restorePlant(expanded); setExpanded(null); }}
         />
       )}
 
@@ -410,8 +468,9 @@ function PlantCard({ plant, onWater, onOpen }) {
   );
 }
 
-function PlantDetail({ plant, onClose, onWater, onWaterAt, onDeleteWatering, onEdit, onRemove }) {
+function PlantDetail({ plant, onClose, onWater, onWaterAt, onDeleteWatering, onEdit, onRemove, onDeceased, onRestore }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmDeceased, setConfirmDeceased] = useState(false);
   const [showBackdate, setShowBackdate] = useState(false);
   const [backdateValue, setBackdateValue] = useState(() => {
     const d = new Date();
@@ -436,9 +495,17 @@ function PlantDetail({ plant, onClose, onWater, onWaterAt, onDeleteWatering, onE
             </span>
           )}
         </div>
-        <button style={{ ...styles.btnWater, marginTop: 12 }} onClick={onWater}>Water now</button>
+        {plant.deceased ? (
+          <div style={styles.memorialBox}>
+            🥀 {plant.name} passed away
+            {plant.deceasedAt ? ` on ${new Date(plant.deceasedAt).toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" })}` : ""}.
+            Rest in peace.
+          </div>
+        ) : (
+          <button style={{ ...styles.btnWater, marginTop: 12 }} onClick={onWater}>Water now</button>
+        )}
 
-        {!showBackdate ? (
+        {!plant.deceased && (!showBackdate ? (
           <button style={styles.linkBtn} onClick={() => setShowBackdate(true)}>Log a past watering…</button>
         ) : (
           <div style={styles.backdateRow}>
@@ -461,7 +528,7 @@ function PlantDetail({ plant, onClose, onWater, onWaterAt, onDeleteWatering, onE
             </button>
             <button style={styles.linkBtn} onClick={() => setShowBackdate(false)}>Cancel</button>
           </div>
-        )}
+        ))}
 
         <div style={styles.historyHeader}>Watering history</div>
         <div style={styles.historyList}>
@@ -474,13 +541,15 @@ function PlantDetail({ plant, onClose, onWater, onWaterAt, onDeleteWatering, onE
                   <span>{new Date(h.ts).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</span>
                   <span style={{ color: "#6B6355" }}>{h.person}</span>
                 </div>
-                <button
-                  style={styles.historyDeleteBtn}
-                  onClick={() => onDeleteWatering(originalIndex)}
-                  aria-label="Delete this entry"
-                >
-                  ✕
-                </button>
+                {!plant.deceased && (
+                  <button
+                    style={styles.historyDeleteBtn}
+                    onClick={() => onDeleteWatering(originalIndex)}
+                    aria-label="Delete this entry"
+                  >
+                    ✕
+                  </button>
+                )}
               </div>
             );
           })}
@@ -488,7 +557,17 @@ function PlantDetail({ plant, onClose, onWater, onWaterAt, onDeleteWatering, onE
 
         <div style={styles.modalActions}>
           <button style={styles.btnSecondary} onClick={() => onEdit(plant)}>Edit</button>
-          {!confirmDelete ? (
+          {plant.deceased && <button style={styles.btnSecondary} onClick={onRestore}>Bring back to life</button>}
+          {!plant.deceased && !confirmDelete && (!confirmDeceased ? (
+            <button style={styles.btnSecondary} onClick={() => setConfirmDeceased(true)}>Mark as deceased</button>
+          ) : (
+            <>
+              <span style={{ fontSize: 13, color: "#6B6355" }}>Move to In memoriam?</span>
+              <button style={styles.btnSecondary} onClick={onDeceased}>Yes</button>
+              <button style={styles.linkBtn} onClick={() => setConfirmDeceased(false)}>Cancel</button>
+            </>
+          ))}
+          {!confirmDeceased && (!confirmDelete ? (
             <button style={styles.btnDanger} onClick={() => setConfirmDelete(true)}>Remove plant</button>
           ) : (
             <>
@@ -496,7 +575,7 @@ function PlantDetail({ plant, onClose, onWater, onWaterAt, onDeleteWatering, onE
               <button style={styles.btnDanger} onClick={onRemove}>Yes, remove</button>
               <button style={styles.btnSecondary} onClick={() => setConfirmDelete(false)}>Cancel</button>
             </>
-          )}
+          ))}
         </div>
       </div>
     </div>
@@ -623,6 +702,8 @@ const styles = {
   btnWater: { marginTop: 4, background: "#3F6B3D", color: "#fff", border: "none", borderRadius: 8, padding: "10px 6px", fontWeight: 600, fontSize: 11, cursor: "pointer" },
   btnPrimary: { background: "#3F6B3D", color: "#fff", border: "none", borderRadius: 10, padding: "10px 16px", fontWeight: 600, fontSize: 14, cursor: "pointer" },
   btnSecondary: { background: "#EFECE3", color: "#2E2B24", border: "none", borderRadius: 10, padding: "10px 16px", fontWeight: 600, fontSize: 14, cursor: "pointer" },
+  memoriamToggle: { background: "transparent", border: "none", color: "#6B6355", fontSize: 14, fontWeight: 600, cursor: "pointer", padding: "8px 0" },
+  memorialBox: { marginTop: 12, padding: "12px 14px", background: "#EFEDE6", borderRadius: 10, color: "#4A4538", fontSize: 14 },
   btnDanger: { background: "#F7E4DE", color: "#A24631", border: "none", borderRadius: 10, padding: "10px 16px", fontWeight: 600, fontSize: 14, cursor: "pointer" },
   loading: { textAlign: "center", padding: 60, color: "#8A8374" },
   empty: { textAlign: "center", padding: "60px 20px", background: "#FFFFFF", borderRadius: 16 },
